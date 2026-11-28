@@ -17,6 +17,12 @@ It is **species-agnostic**: anything with a FASTA genome and a GFF3 annotation w
 
 ---
 
+## 移した区間を採用できるか判断する / Deciding whether to use a projected interval
+
+論文のQTL区間を別アセンブリで追うとき、アンカー遺伝子の並び、両端マーカー、配列アラインメントが示す場所と向きを照合できます。たとえばユニークなアンカーが2本ずつ別contigに分かれると、シンテニー単独では区間を返さず `split` になります。同数の場合、集計欄の先頭contigは入力順で変わるため、採用先は推定区間と警告で確認してください。
+
+Compare anchor order, flanking markers and sequence liftover before adopting coordinates on another assembly. If two unique anchors fall on each of two contigs, synteny returns `split` with no interval. In a tie the first contig in the summary depends on input order. Use the inferred interval and warnings when interpreting the projection. [Worked examples and implementation](tests/test_analysis.py)
+
 ## English
 
 ### What it is for
