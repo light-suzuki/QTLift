@@ -24,6 +24,26 @@ class SyntenyMajorContigTests(unittest.TestCase):
     def _forward(self, contig, count, start=0):
         return [Hit(f"{contig}{i}", contig, start + i * 100, start + i * 100 + 10, "+", 100, 100, 1, "x", i * 90) for i in range(1, count + 1)]
 
+    def test_tied_contigs_are_order_independent_for_anchors_and_markers(self):
+        for counts in [(1, 1), (2, 2), (2, 2, 2), (3, 3, 1)]:
+            with self.subTest(counts=counts):
+                hits = [hit for contig, n in zip("ABC", counts) for hit in self._forward(contig, n)]
+                leaders = [c for c, n in zip("ABC", counts) if n == max(counts)]
+                anchors = anchor_contig_distribution(hits)
+                marker, warnings, split = marker_interval(hits)
+                self.assertIsNone(marker)
+                for detail in (anchors, split):
+                    self.assertIsNone(detail["major_contig"])
+                    self.assertIsNone(detail["major_count"])
+                    self.assertIsNone(detail["major_fraction"])
+                    self.assertEqual(detail["tied_contigs"], leaders)
+                    self.assertEqual(sum(row["count"] for row in detail["contigs"]), sum(counts))
+                    self.assertFalse(any(row["contig"] in leaders for row in detail["minority"]))
+                self.assertEqual(anchors, anchor_contig_distribution(hits[::-1]))
+                self.assertEqual(marker_interval(hits[::-1]), (None, warnings, split))
+                self.assertEqual(evaluate_synteny(hits)[:2], ("split", None))
+                self.assertEqual(evaluate_synteny(hits), evaluate_synteny(hits[::-1]))
+
     def test_minority_anchors_warn_and_are_tracked(self):
         hits = self._forward("A", 3) + self._forward("B", 2, start=300)
         state, interval, warnings = evaluate_synteny(hits)

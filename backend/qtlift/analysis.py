@@ -74,27 +74,41 @@ def exact_hits(query_id: str, sequence: str, target_fasta: str, contigs: list[di
     return hits
 
 
+def _contig_distribution(unique: list[Hit], query_label: str) -> dict:
+    counts = Counter(hit.contig for hit in unique)
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    maximum = ranked[0][1]
+    leaders = [contig for contig, count in ranked if count == maximum]
+    major = leaders[0] if len(leaders) == 1 else None
+    minority = sorted((h for h in unique if counts[h.contig] < maximum),
+                      key=lambda h: (h.contig, h.query_id))
+    return {"major_contig": major, "major_count": maximum if major is not None else None,
+            "major_fraction": round(maximum / len(unique), 3) if major is not None else None,
+            "tied_contigs": leaders if major is None else [], "total": len(unique),
+            "contigs": [{"contig": c, "count": n} for c, n in ranked],
+            "minority": [{query_label: h.query_id, "contig": h.contig} for h in minority]}
+
+
 def anchor_contig_distribution(hits: list[Hit]) -> dict | None:
-    """Contig distribution of uniquely mapped hits: the major contig, its share, and the
-    minority anchors that lie outside it (None when no unique hits exist)."""
-    usable = [h for h in hits if h.hit_count == 1]
-    if not usable:
-        return None
-    distribution = Counter(h.contig for h in usable)
-    major, count = distribution.most_common(1)[0]
-    return {"major_contig": major, "major_count": count, "total": len(usable),
-            "major_fraction": round(count / len(usable), 3),
-            "contigs": [{"contig": c, "count": n} for c, n in sorted(distribution.items(), key=lambda kv: (-kv[1], kv[0]))],
-            "minority": [{"anchor": h.query_id, "contig": h.contig} for h in usable if h.contig != major]}
+    unique = [h for h in hits if h.hit_count == 1]
+    return _contig_distribution(unique, "anchor") if unique else None
+
+
+def _tie_warning(distribution: dict) -> str:
+    count = distribution["contigs"][0]["count"]
+    names = ", ".join(distribution["tied_contigs"])
+    return f"Tied target contigs (each {count}): {names}. / 最多ヒットが同数のため、この証拠から区間を推定できません。"
 
 
 def evaluate_synteny(hits: list[Hit]) -> tuple[str, Interval | None, list[str]]:
     usable = [h for h in hits if h.hit_count == 1]
     if len(usable) < 2:
         return "failed", None, ["Too few unique anchor hits to infer synteny."]
-    contigs = Counter(h.contig for h in usable)
-    major, count = contigs.most_common(1)[0]
-    if count < len(usable) * SYNTENY_MAJOR_MIN_FRACTION:
+    distribution = _contig_distribution(usable, "anchor")
+    major = distribution["major_contig"]
+    if major is None:
+        return "split", None, [_tie_warning(distribution)]
+    if distribution["major_count"] < len(usable) * SYNTENY_MAJOR_MIN_FRACTION:
         return "split", None, ["Anchor hits are split across target contigs."]
     major_hits = sorted((h for h in usable if h.contig == major), key=lambda h: h.source_start or 0)
     coords = [(h.start+h.end)//2 for h in major_hits]
@@ -123,15 +137,11 @@ def marker_interval(hits: list[Hit]) -> tuple[Interval | None, list[str], dict |
     unique = [h for h in hits if h.hit_count == 1]
     if len(unique) < 2:
         return None, ["Fewer than two uniquely mapped markers; marker interval unavailable."], None
-    distribution = Counter(h.contig for h in unique)
-    major, count = distribution.most_common(1)[0]
-    split = None
-    if len(distribution) > 1:
-        split = {"major_contig": major, "major_count": count, "total": len(unique),
-                 "minority": [{"marker": h.query_id, "contig": h.contig} for h in unique if h.contig != major]}
-    if count < 2:
-        detail = f" {_marker_split_message(split)}" if split else ""
-        return None, [f"Unique marker hits occur on different target contigs.{detail}"], split
+    distribution = _contig_distribution(unique, "marker")
+    major = distribution["major_contig"]
+    if major is None:
+        return None, ["Unique marker hits occur on different target contigs. " + _tie_warning(distribution)], distribution
+    split = distribution if len(distribution["contigs"]) > 1 else None
     rows = [h for h in unique if h.contig == major]
     warnings = [_marker_split_message(split)] if split else []
     return Interval(major, min(h.start for h in rows), max(h.end for h in rows), ".", "markers"), warnings, split
