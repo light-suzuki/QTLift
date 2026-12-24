@@ -1,3 +1,4 @@
+import random
 import shutil
 import sys
 import tempfile
@@ -155,6 +156,38 @@ class SeqidPreflightTests(unittest.TestCase):
                        "contig": "Chr1", "start": 100, "end": 850, "peak": 450}
             result = run_job(payload, directory)
             self.assertEqual(result["status"], "completed")
+
+
+class DistantAnchorPipelineTests(unittest.TestCase):
+    """One gene that moved far away on the same chromosome must not stretch the final interval."""
+
+    def test_final_interval_ignores_a_relocated_gene(self):
+        rng = random.Random(20261224)
+        dna = lambda n: "".join(rng.choices("ACGT", k=n))
+        genes = [dna(300) for _ in range(6)]
+        source, target, rows = dna(500), dna(500), ["##gff-version 3"]
+        for i, gene in enumerate(genes):
+            start = len(source) + 1
+            end = start + len(gene) - 1
+            rows += [f"Chr1\t.\tgene\t{start}\t{end}\t.\t+\t.\tID=g{i}",
+                     f"Chr1\t.\tmRNA\t{start}\t{end}\t.\t+\t.\tID=g{i}.t1;Parent=g{i}",
+                     f"Chr1\t.\tCDS\t{start}\t{end}\t.\t+\t0\tID=g{i}.c;Parent=g{i}.t1"]
+            source += gene + dna(500)
+            target += (dna(300) if i == 5 else gene) + dna(500)
+        main_end = len(target)
+        target += dna(1000) * 2000 + genes[5] + dna(500)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "genomes"
+            for name, sequence in (("RefA", target), ("RefB", source)):
+                (root / name).mkdir(parents=True)
+                (root / name / "genome.fa").write_text(f">Chr1\n{sequence}\n", encoding="ascii")
+                (root / name / "ann.gff3").write_text("\n".join(rows) + "\n", encoding="ascii")
+            result = run_job({"job_id": "distant", "genome_root": str(root), "target_ref": "RefA", "source_ref": "RefB",
+                              "contig": "Chr1", "start": 1, "end": len(source), "mapping_backend": "exact"}, directory)
+        self.assertEqual(result["synteny_state"], "forward")
+        self.assertLess(result["final"]["end"], main_end)
+        self.assertEqual([x["anchor"] for x in result["synteny_anchor_distribution"]["distant"]], ["g5"])
+        self.assertTrue(any("g5->Chr1" in w and "left out" in w for w in result["warnings"]))
 
 
 class PipelineTests(unittest.TestCase):

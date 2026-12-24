@@ -174,8 +174,11 @@ def run_job(payload: dict, jobs_root: str | Path, progress: Callable[[int, str],
             warnings.append(f"Liftover failed: {exc}")
     if effective_backend == "exact":
         warnings.append("BLAST+ unavailable; exact-sequence fallback was used for sample-compatible mapping.")
-    confidence, reasons, score_warn = score_confidence(synteny_state, synteny, marker_iv, liftover, anchor_hits,
-                                                       major_fraction=anchor_distribution["major_fraction"] if anchor_distribution else None, marker_split=bool(marker_split)); warnings += score_warn
+    # Anchors left out of the synteny interval must not count as support for it.
+    distant = {(x["anchor"], x["start"]) for x in anchor_distribution["distant"]} if anchor_distribution else set()
+    supporting_hits = [h for h in anchor_hits if h.hit_count != 1 or (h.query_id, h.start) not in distant]
+    confidence, reasons, score_warn = score_confidence(synteny_state, synteny, marker_iv, liftover, supporting_hits,
+                                                       major_fraction=anchor_distribution["locus_fraction"] if anchor_distribution else None, marker_split=bool(marker_split)); warnings += score_warn
     candidates = combine_intervals(synteny, marker_iv, liftover)
     final = None if confidence == "Manual check" and len(candidates) > 1 else (candidates[0] if candidates else None)
     if final and (final.end-final.start+1) > (end-start+1)*3: warnings.append("Target interval is much larger than the source interval.")

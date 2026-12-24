@@ -938,7 +938,7 @@ function HowItWorks({ t }: any) {
             <li><b>forward</b> — {ja ? "同じ向き(共線)。" : "same orientation (collinear)."}</li>
             <li><b>reverse</b> — {ja ? "逆位様(逆向き共線)。" : "inversion-like (reverse-collinear)."}</li>
             <li><b>partial</b> — {ja ? "一部のみ共線。" : "only partially collinear."}</li>
-            <li><b>split</b> — {ja ? "複数のターゲット染色体に分散。要手動確認。" : "spread across multiple target contigs; manual review."}</li>
+            <li><b>split</b> — {ja ? "複数のターゲット染色体、または同じ染色体の離れた位置に分散。要手動確認。" : "spread across multiple target contigs or distant loci on one contig; manual review."}</li>
             <li><b>failed</b> — {ja ? "一意なアンカーが不足。" : "too few unique anchors."}</li>
           </ul>
         </section>

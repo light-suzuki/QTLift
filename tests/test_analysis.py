@@ -85,6 +85,66 @@ class SyntenyMajorContigTests(unittest.TestCase):
         self.assertEqual(confidence, "High")
 
 
+class DistantAnchorTests(unittest.TestCase):
+    """A stray unique hit far away on the same contig must not stretch the synteny interval."""
+
+    MB = 1_000_000
+
+    def _hits(self, positions, step=100_000, strand="+"):
+        return [Hit(f"g{i}", "chr1", p, p + 1_000, strand, 100, 100, 1, "x", 5 * self.MB + i * step) for i, p in enumerate(positions)]
+
+    def _main(self, count, start=10_000_000, step=100_000):
+        return [start + i * step for i in range(count)]
+
+    def test_single_distant_hit_is_left_out_and_reported(self):
+        main = self._main(8)
+        for index in (0, 4, 8):
+            with self.subTest(index=index):
+                hits = self._hits(main[:index] + [400 * self.MB] + main[index:])
+                state, interval, warnings = evaluate_synteny(hits)
+                self.assertEqual(state, "forward")
+                self.assertEqual((interval.start, interval.end), (main[0], main[-1] + 1_000))
+                self.assertEqual(len(warnings), 1)
+                self.assertIn(f"g{index}->chr1:400,000,000-400,001,000", warnings[0])
+                self.assertEqual(evaluate_synteny(hits[::-1]), (state, interval, warnings))
+                distribution = anchor_contig_distribution(hits)
+                self.assertEqual([x["anchor"] for x in distribution["distant"]], [f"g{index}"])
+                self.assertEqual(distribution["locus_fraction"], 0.889)
+
+    def test_reverse_interval_also_drops_the_distant_hit(self):
+        hits = self._hits(self._main(6)[::-1] + [400 * self.MB], strand="-")
+        state, interval, _warnings = evaluate_synteny(hits)
+        self.assertEqual(state, "reverse")
+        self.assertLess(interval.end - interval.start, self.MB)
+
+    def test_no_dominant_locus_gives_no_interval(self):
+        for far in (4, 3):
+            with self.subTest(far=far):
+                hits = self._hits(self._main(4) + self._main(far, start=300 * self.MB))
+                state, interval, warnings = evaluate_synteny(hits)
+                self.assertEqual((state, interval), ("split", None))
+                self.assertIn("distant loci", " ".join(warnings))
+        self.assertEqual(evaluate_synteny(self._hits([10 * self.MB, 400 * self.MB]))[:2], ("split", None))
+
+    def test_ordinary_insertions_do_not_split_the_interval(self):
+        # Source span 0.5 Mb: a gap up to the 1 Mb floor stays in one locus.
+        hits = self._hits([10 * self.MB, 10_100_000, 11_000_000, 11_100_000, 11_200_000, 11_300_000])
+        _state, interval, warnings = evaluate_synteny(hits)
+        self.assertEqual((interval.start, interval.end), (10 * self.MB, 11_301_000))
+        self.assertEqual(warnings, [])
+        # Source span 20 Mb: a 15 Mb gap is still shorter than the source interval.
+        hits = self._hits([10 * self.MB, 14 * self.MB, 29 * self.MB, 33 * self.MB, 37 * self.MB], step=5 * self.MB)
+        self.assertEqual(evaluate_synteny(hits)[1].end, 37_001_000)
+        self.assertEqual(anchor_contig_distribution(hits)["distant"], [])
+
+    def test_distant_anchors_cap_confidence(self):
+        hits = self._hits(self._main(5) + self._main(2, start=300 * self.MB))
+        state, synteny, _warnings = evaluate_synteny(hits)
+        marker = Interval("chr1", 10 * self.MB, 10_300_000, evidence="markers")
+        fraction = anchor_contig_distribution(hits)["locus_fraction"]
+        self.assertEqual(score_confidence(state, synteny, marker, None, hits, major_fraction=fraction)[0], "Medium")
+
+
 class AnalysisTests(unittest.TestCase):
     def test_anchor_selection(self):
         genes = [Gene(f"g{i}", "c", i * 100, i * 100 + 20) for i in range(1, 11)]
