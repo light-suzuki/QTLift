@@ -12,6 +12,10 @@ from .models import Gene, Hit, Interval, Params
 # dominate beyond this so a split anchor set cannot overstate the result.
 SYNTENY_MAJOR_MIN_FRACTION = 0.6
 HIGH_MAJOR_FRACTION = 0.8
+# Neighbouring anchors on the target are treated as separate loci when the gap between them is
+# longer than the whole source span covered by the anchors, and at least this long. The floor
+# keeps ordinary insertions inside a short interval from splitting it.
+DISTANT_ANCHOR_MIN_GAP = 1_000_000
 
 
 def select_anchors(genes: list[Gene], start: int, end: int, peak: int | None, params: Params) -> list[Gene]:
@@ -89,9 +93,37 @@ def _contig_distribution(unique: list[Hit], query_label: str) -> dict:
             "minority": [{query_label: h.query_id, "contig": h.contig} for h in minority]}
 
 
+def _target_loci(unique: list[Hit], major: str) -> list[list[Hit]]:
+    """Group the unique anchors on the major contig into loci, largest first. One stray hit far
+    away on the same chromosome would otherwise stretch the interval to reach it."""
+    rows = sorted((h for h in unique if h.contig == major), key=lambda h: (h.start, h.end, h.query_id))
+    sources = [h.source_start for h in unique if h.source_start is not None]
+    if len(sources) < 2:
+        return [rows]
+    limit = max(DISTANT_ANCHOR_MIN_GAP, max(sources) - min(sources))
+    loci = [[rows[0]]]
+    reach = rows[0].end
+    for hit in rows[1:]:
+        if hit.start - reach > limit:
+            loci.append([])
+        loci[-1].append(hit)
+        reach = max(reach, hit.end)
+    return sorted(loci, key=lambda locus: (-len(locus), locus[0].start))
+
+
 def anchor_contig_distribution(hits: list[Hit]) -> dict | None:
+    """Contig counts of the unique anchors, plus the anchors on the major contig that lie far from
+    the main locus (`distant`) and the share of all unique anchors in that locus."""
     unique = [h for h in hits if h.hit_count == 1]
-    return _contig_distribution(unique, "anchor") if unique else None
+    if not unique:
+        return None
+    distribution = _contig_distribution(unique, "anchor")
+    major = distribution["major_contig"]
+    loci = _target_loci(unique, major) if major is not None else []
+    distribution["distant"] = [{"anchor": h.query_id, "contig": h.contig, "start": h.start, "end": h.end}
+                               for locus in loci[1:] for h in locus]
+    distribution["locus_fraction"] = round(len(loci[0]) / len(unique), 3) if loci else None
+    return distribution
 
 
 def _tie_warning(distribution: dict) -> str:
@@ -110,7 +142,12 @@ def evaluate_synteny(hits: list[Hit]) -> tuple[str, Interval | None, list[str]]:
         return "split", None, [_tie_warning(distribution)]
     if distribution["major_count"] < len(usable) * SYNTENY_MAJOR_MIN_FRACTION:
         return "split", None, ["Anchor hits are split across target contigs."]
-    major_hits = sorted((h for h in usable if h.contig == major), key=lambda h: h.source_start or 0)
+    loci = _target_loci(usable, major)
+    distant = [h for locus in loci[1:] for h in locus]
+    distant_names = ", ".join(f"{h.query_id}->{h.contig}:{h.start:,}-{h.end:,}" for h in distant[:5])
+    if distant and (len(loci[0]) == len(loci[1]) or len(loci[0]) < len(usable) * SYNTENY_MAJOR_MIN_FRACTION):
+        return "split", None, [f"Anchor hits are split across distant loci on {major}, so no interval was inferred: {distant_names}. / 同じ配列上の離れた位置にアンカーが分かれているため、区間を推定できません。"]
+    major_hits = sorted(loci[0], key=lambda h: h.source_start or 0)
     coords = [(h.start+h.end)//2 for h in major_hits]
     inc = sum(b > a for a,b in zip(coords, coords[1:])); dec = sum(b < a for a,b in zip(coords, coords[1:]))
     total = max(1, len(coords)-1)
@@ -118,6 +155,8 @@ def evaluate_synteny(hits: list[Hit]) -> tuple[str, Interval | None, list[str]]:
     elif dec/total >= .8: state, strand = "reverse", "-"
     else: state, strand = "partial", "."
     warnings = [] if state in ("forward", "reverse") else ["Anchor order is only partially collinear."]
+    if distant:
+        warnings.append(f"{len(distant)} of {len(usable)} unique anchor hits lie far from the main locus on {major} and were left out of the synteny interval: {distant_names}. / 主な位置から離れたアンカーを区間から除きました。")
     minority = [h for h in usable if h.contig != major]
     if minority:
         names = ", ".join(f"{h.query_id}->{h.contig}" for h in minority[:5])
@@ -170,7 +209,7 @@ def orientation_audit(synteny: Interval | None, marker: Interval | None, liftove
 def score_confidence(synteny_state: str, synteny: Interval | None, marker: Interval | None, liftover: Interval | None, anchor_hits: list[Hit], major_fraction: float | None = None, marker_split: bool = False) -> tuple[str, list[str], list[str]]:
     reasons, warnings = [], []
     if major_fraction is not None and major_fraction < HIGH_MAJOR_FRACTION:
-        warnings.append(f"Unique anchor hits are spread across target contigs (major fraction {major_fraction:.0%}); confidence is capped below High.")
+        warnings.append(f"Unique anchor hits are spread across target contigs or distant loci (major fraction {major_fraction:.0%}); confidence is capped below High.")
     if marker_split:
         warnings.append("Marker evidence is split across target contigs and does not support High confidence.")
     evidence = [x for x in (synteny, marker, liftover) if x]
