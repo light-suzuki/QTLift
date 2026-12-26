@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 from .models import Interval
+from .paf_index import overlapping_rows
 
 
 def _fingerprint(path: Path) -> str:
@@ -194,31 +195,7 @@ def lift_interval(paf_gz: str | Path, source_contig: str, start: int, end: int,
     treated as collinear; genuine cross-contig, opposite-strand, or distant records are reported
     as ambiguous/partial rather than silently merged.
     """
-    candidates: list[list[str]] = []
-    with gzip.open(paf_gz, "rt", encoding="utf-8") as handle:
-        for line in handle:
-            row = line.rstrip().split("\t")
-            if len(row) < 12:
-                continue
-            query_name, query_offset = row[0], 0
-            if query_name.startswith("QTLIFT|"):
-                _, query_name, raw_offset = query_name.split("|", 2)
-                query_offset = int(raw_offset)
-                row[0] = query_name
-                row[2] = str(int(row[2]) + query_offset)
-                row[3] = str(int(row[3]) + query_offset)
-            target_name = row[5]
-            if target_name.startswith("QTLIFT|"):
-                _, target_name, raw_offset = target_name.split("|", 2)
-                target_offset = int(raw_offset)
-                row[5] = target_name
-                row[7] = str(int(row[7]) + target_offset)
-                row[8] = str(int(row[8]) + target_offset)
-            if query_name != source_contig or (target_contig and target_name != target_contig):
-                continue
-            qstart, qend = int(row[2]) + 1, int(row[3])
-            if max(0, min(end, qend) - max(start, qstart) + 1):
-                candidates.append(row)
+    candidates = overlapping_rows(Path(paf_gz), source_contig, start, end, target_contig)
     if not candidates:
         return None, ["Liftover failed: the source interval has no cached whole-genome alignment."]
     interval_len = end - start + 1

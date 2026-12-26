@@ -217,6 +217,7 @@ class PipelineTests(unittest.TestCase):
                 "peak": 450,
                 "name": "test",
                 "preset": "Standard",
+                "mapping_backend": "wsl",
                 "markers": {
                     "left": motif(1),
                     "peak": motif(4),

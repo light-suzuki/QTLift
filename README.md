@@ -143,6 +143,12 @@ QTLift works fine without chromosome-scale sequences — it maps anchor genes to
 
 The running app has a **"How it works"** tab with a per-preset anchor-placement table and the full evidence/confidence rules.
 
+### Repeated liftover queries
+
+The first interval lookup streams the compressed PAF once to create a local SQLite index alongside it (`*.paf.gz.sqlite3`). Subsequent lookups fetch overlapping blocks in file order. The index takes extra disk space and is rebuilt when the alignment fingerprint changes. Read-only locations fall back to streaming the PAF. You can discard the index while the app is stopped and keep the original PAF.
+
+Run `python scripts/benchmark_paf_index.py --blocks 500000 --queries 8` to compare synthetic scan, first-query and reuse times, peak memory, file sizes, intervals and warnings. On Windows, the optional `psutil` package enables peak working-set reporting.
+
 ### Made with
 
 QTLift was built with **"vibe coding"** — iteratively, in natural language, pair-designing and pair-programming with **Claude** and **Codex**. The scientific contract (never fabricate evidence; always surface uncertainty) was kept front and center throughout.
@@ -274,6 +280,12 @@ minimap2（任意・リフトオーバー用）: **https://github.com/lh3/minima
 5. 根拠を統合し信頼度を判定。**High** には独立した 2 種類以上の根拠の一致が必要 — つまり**マーカーもリフトオーバーも無い場合、信頼度は設計上 Medium 止まり**です。
 
 起動後のアプリには**「仕組み」タブ**があり、プリセット別のアンカー配置表と、根拠・信頼度の全ルールを掲載しています。
+
+### リフトオーバーの繰り返し検索
+
+最初の区間検索で圧縮 PAF を一度読み込み、同じ場所に SQLite 索引（`*.paf.gz.sqlite3`）を作成します。以降は重なるブロックを元の順番で取得します。索引には追加のディスク容量が必要です。アラインメントの識別情報が変わると再構築し、書き込めない場所では従来どおり PAF を順に読みます。アプリの停止中に索引だけを削除しても、元の PAF から再作成できます。
+
+`python scripts/benchmark_paf_index.py --blocks 500000 --queries 8` で合成データの全走査・初回検索・再利用の時間、ピークメモリ、ファイル容量、区間と警告の一致を確認できます。Windows でピークメモリを測るには任意の追加パッケージ `psutil` が必要です。
 
 ### つくりかた
 
