@@ -3,9 +3,15 @@ from __future__ import annotations
 
 import gzip
 import sqlite3
+import stat
 import tempfile
 from contextlib import closing
 from pathlib import Path
+
+_BLOCKS = "CREATE TABLE blocks (source TEXT, qs INTEGER, qe INTEGER, target TEXT, record TEXT)"
+_BY_START = "CREATE INDEX by_start ON blocks(source, qs, qe)"
+_SPANS = "CREATE TABLE spans (source TEXT PRIMARY KEY, longest INTEGER)"
+_METADATA = "CREATE TABLE metadata (identity TEXT)"
 
 
 def _rows(paf: Path):
@@ -35,29 +41,53 @@ def _identity(paf: Path) -> str:
     return f"v1|{paf.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{stat.st_ino}|{stat.st_ctime_ns}"
 
 
-def _build(paf: Path, index: Path, identity: str) -> None:
+def _snapshot(index: Path):
+    try:
+        info = index.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError("Not a regular index file")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _build(paf: Path, index: Path, identity: str, previous) -> None:
     with tempfile.TemporaryDirectory(dir=index.parent) as staging:
         tmp = Path(staging) / "blocks.sqlite3"
         with closing(sqlite3.connect(tmp)) as db, db:
-            db.execute("CREATE TABLE blocks (source TEXT, qs INTEGER, qe INTEGER, target TEXT, record TEXT)")
+            db.execute(_BLOCKS)
             db.executemany("INSERT INTO blocks VALUES (?,?,?,?,?)", (
                 (r[0], int(r[2]), int(r[3]), r[5], "\t".join(r)) for r in _rows(paf)
             ))
-            db.execute("CREATE INDEX by_start ON blocks(source, qs, qe)")
-            db.execute("CREATE TABLE spans (source TEXT PRIMARY KEY, longest INTEGER)")
+            db.execute(_BY_START)
+            db.execute(_SPANS)
             db.execute("INSERT INTO spans SELECT source, max(qe - qs) FROM blocks GROUP BY source")
-            db.execute("CREATE TABLE metadata (identity TEXT)")
+            db.execute(_METADATA)
             db.execute("INSERT INTO metadata VALUES (?)", (identity,))
         if _identity(paf) != identity:
             raise OSError("PAF changed during indexing")
-        tmp.replace(index)
+        if previous is None:
+            # Atomic create without overwriting a file that appeared during the scan.
+            index.hardlink_to(tmp)
+        elif _snapshot(index) == previous:
+            tmp.replace(index)
+        else:
+            raise OSError("Index changed during indexing")
 
 
 def _query(index: Path, identity: str, source: str, start: int, end: int, target: str | None):
-    if not index.is_file():
-        return None
-    with closing(sqlite3.connect(index)) as db:
-        if db.execute("SELECT identity FROM metadata").fetchone() != (identity,):
+    with closing(sqlite3.connect(index.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        # Existing v1 indexes have no application ID. Require their exact schema
+        # and a fingerprint for this PAF before allowing a stale index rebuild.
+        schema = {sql for sql, in db.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL")}
+        if schema != {_BLOCKS, _BY_START, _SPANS, _METADATA}:
+            raise ValueError("Unrecognized index schema")
+        [(stored,)] = db.execute("SELECT identity FROM metadata LIMIT 2")
+        fields = stored.rsplit("|", 4) if isinstance(stored, str) else []
+        if (len(fields) != 5 or fields[0] != identity.rsplit("|", 4)[0]
+                or not all(field.isdecimal() for field in fields[1:])):
+            raise ValueError("Unrecognized index identity")
+        if stored != identity:
             return None
         span = db.execute("SELECT longest FROM spans WHERE source=?", (source,)).fetchone()
         if not span:
@@ -79,12 +109,10 @@ def overlapping_rows(paf: Path, source: str, start: int, end: int, target: str |
     index = paf.with_name(paf.name + ".sqlite3")
     identity = _identity(paf)
     try:
-        try:
-            result = _query(index, identity, source, start, end, target)
-        except sqlite3.DatabaseError:
-            result = None
+        previous = _snapshot(index)
+        result = None if previous is None else _query(index, identity, source, start, end, target)
         if result is None:
-            _build(paf, index, identity)
+            _build(paf, index, identity, previous)
             result = _query(index, identity, source, start, end, target)
         if result is not None and _identity(paf) == identity:
             return result

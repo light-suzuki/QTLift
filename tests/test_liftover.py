@@ -1,7 +1,9 @@
 import gzip
+import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -44,18 +46,45 @@ class PafIndexTests(unittest.TestCase):
         self.assertIsNone(actual[3][0])
         self.assertEqual((actual[-1][0].start, actual[-1][0].end), (4000000002, 4000000020))
 
-    def test_stale_and_damaged_sidecars_are_rebuilt(self):
-        first = lift_interval(self.paf, "chr", 11, 20)
-        self.index.write_bytes(b"broken")
-        self.assertEqual(lift_interval(self.paf, "chr", 11, 20), first)
+    def test_unknown_files_are_preserved_and_scanned(self):
+        for content in (b"broken", b""):
+            with self.subTest(content=content):
+                self.index.write_bytes(content)
+                self.assertEqual(lift_interval(self.paf, "chr", 11, 20)[0].contig, "B")
+                self.assertEqual(self.index.read_bytes(), content)
+
+    def test_unrelated_database_is_preserved_even_with_matching_metadata(self):
+        with closing(sqlite3.connect(self.index)) as db, db:
+            db.execute("CREATE TABLE metadata (identity TEXT)")
+            db.execute("INSERT INTO metadata VALUES (?)", (paf_index._identity(self.paf),))
+            db.execute("CREATE TABLE notes (body TEXT)")
+            db.execute("INSERT INTO notes VALUES ('keep me')")
+        original = self.index.read_bytes()
+        self.assertEqual(lift_interval(self.paf, "chr", 11, 20)[0].contig, "B")
+        self.assertEqual(self.index.read_bytes(), original)
+
+    def test_stale_sidecar_is_rebuilt(self):
+        lift_interval(self.paf, "chr", 11, 20)
         with gzip.open(self.paf, "wt") as handle:
             handle.write("chr\t100\t0\t90\t+\tC\t100\t0\t90\t90\t90\t60\n")
         self.assertEqual(lift_interval(self.paf, "chr", 11, 20)[0].contig, "C")
         with patch.object(gzip, "open", side_effect=AssertionError("rescanned gzip")):
             self.assertEqual(lift_interval(self.paf, "chr", 11, 20)[0].contig, "C")
 
+    def test_file_appearing_during_build_is_preserved(self):
+        rows = paf_index._rows
+
+        def concurrent_write(paf):
+            if not self.index.exists():
+                self.index.write_bytes(b"keep me")
+            yield from rows(paf)
+
+        with patch.object(paf_index, "_rows", concurrent_write):
+            self.assertEqual(lift_interval(self.paf, "chr", 11, 20)[0].contig, "B")
+        self.assertEqual(self.index.read_bytes(), b"keep me")
+
     def test_failed_publish_leaves_no_partial_sidecar_and_falls_back(self):
-        with patch.object(Path, "replace", side_effect=PermissionError("read-only")):
+        with patch.object(Path, "hardlink_to", side_effect=PermissionError("read-only")):
             interval, warnings = lift_interval(self.paf, "chr", 11, 20)
         self.assertEqual(interval.contig, "B")
         self.assertIn("ambiguous", " ".join(warnings))
